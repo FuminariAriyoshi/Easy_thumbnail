@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>動画サムネイル作成</title>
+  <style>
+    :root {
+      --bg: #0f0f12;
+      --surface: #1a1a1f;
+      --border: #2a2a32;
+      --text: #e8e8ec;
+      --muted: #888;
+      --accent: #5c7cfa;
+      --accent-hover: #6d8aff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: "Segoe UI", "Hiragino Kaku Gothic ProN", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      min-height: 100vh;
+      padding: 2rem;
+    }
+    h1 {
+      font-size: 1.5rem;
+      font-weight: 600;
+      margin-bottom: 0.5rem;
+    }
+    .sub {
+      color: var(--muted);
+      font-size: 0.9rem;
+      margin-bottom: 1.5rem;
+    }
+    .dropzone {
+      border: 2px dashed var(--border);
+      border-radius: 12px;
+      padding: 2.5rem;
+      text-align: center;
+      background: var(--surface);
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+    }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(92, 124, 250, 0.06);
+    }
+    .dropzone input { display: none; }
+    .dropzone .icon { font-size: 2.5rem; margin-bottom: 0.5rem; opacity: 0.8; }
+    .dropzone .label { font-weight: 500; }
+    .dropzone .hint { color: var(--muted); font-size: 0.85rem; margin-top: 0.25rem; }
+    .thumbnails {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 1.25rem;
+      margin-top: 1.5rem;
+    }
+    .card {
+      background: var(--surface);
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .card .img-wrap {
+      aspect-ratio: 16/9;
+      background: #000;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .card .img-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    .card .img-wrap .loading {
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    .card .info {
+      padding: 0.75rem 1rem;
+    }
+    .card .name {
+      font-size: 0.8rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 0.35rem;
+    }
+    .card .size {
+      font-size: 0.8rem;
+      color: var(--accent);
+      font-weight: 500;
+      margin-bottom: 0.5rem;
+    }
+    .card .btn {
+      display: inline-block;
+      padding: 0.4rem 0.8rem;
+      font-size: 0.8rem;
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.2s;
+    }
+    .card .btn:hover { background: var(--accent-hover); }
+    .card .btns { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+    .card .btn-refresh {
+      background: var(--border);
+      padding: 0.4rem 0.65rem;
+    }
+    .card .btn-refresh:hover { background: #3a3a45; }
+    .card .btn-refresh:disabled { opacity: 0.5; cursor: not-allowed; }
+    .error { color: #f87171; font-size: 0.85rem; margin-top: 0.25rem; }
+  </style>
+</head>
+<body>
+  <h1>動画サムネイル作成</h1>
+  <p class="sub">MP4を複数選択すると、それぞれから1フレームを切り出して軽いJPEGサムネイルを生成します。</p>
+
+  <div class="dropzone" id="dropzone">
+    <input type="file" id="input" accept="video/mp4,.mp4" multiple />
+    <div class="icon">🎬</div>
+    <div class="label">動画をドロップ or クリックして選択</div>
+    <div class="hint">複数選択可・MP4対応</div>
+  </div>
+
+  <div class="thumbnails" id="thumbnails"></div>
+
+  <script>
+    const dropzone = document.getElementById('dropzone');
+    const input = document.getElementById('input');
+    const thumbnails = document.getElementById('thumbnails');
+
+    dropzone.addEventListener('click', () => input.click());
+    dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('dragover'); });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      const files = Array.from(e.dataTransfer.files).filter(f => f.type === 'video/mp4' || f.name.toLowerCase().endsWith('.mp4'));
+      if (files.length) processFiles(files);
+    });
+    input.addEventListener('change', () => {
+      const files = Array.from(input.files || []);
+      if (files.length) processFiles(files);
+      input.value = '';
+    });
+
+    function formatSize(bytes) {
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    function captureFrame(file, captureAtRatio = null) {
+      if (captureAtRatio == null) captureAtRatio = Math.random() * 0.75 + 0.1;
+      return new Promise((resolve, reject) => {
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'metadata';
+
+        const url = URL.createObjectURL(file);
+        video.src = url;
+
+        video.onloadedmetadata = () => {
+          const duration = video.duration;
+          const seekTo = Math.max(0, duration * captureAtRatio);
+          video.currentTime = seekTo;
+        };
+
+        video.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error('動画の読み込みに失敗しました'));
+        };
+
+        video.onseeked = () => {
+          const w = video.videoWidth;
+          const h = video.videoHeight;
+          const maxW = 480;
+          const scale = w > maxW ? maxW / w : 1;
+          const cw = Math.round(w * scale);
+          const ch = Math.round(h * scale);
+
+          const canvas = document.createElement('canvas');
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(video, 0, 0, cw, ch);
+
+          canvas.toBlob(
+            (blob) => {
+              URL.revokeObjectURL(url);
+              if (blob) resolve(blob);
+              else reject(new Error('JPEGの生成に失敗しました'));
+            },
+            'image/jpeg',
+            0.62
+          );
+        };
+      });
+    }
+
+    function addLoadingCard(fileName) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.dataset.name = fileName;
+      card.innerHTML = `
+        <div class="img-wrap">
+          <span class="loading">処理中…</span>
+        </div>
+        <div class="info">
+          <div class="name" title="${fileName}">${fileName}</div>
+        </div>
+      `;
+      thumbnails.appendChild(card);
+      return card;
+    }
+
+    function setCardError(card, message) {
+      const wrap = card.querySelector('.img-wrap');
+      wrap.innerHTML = `<span class="loading" style="color:#f87171">${message}</span>`;
+      card.querySelector('.info .name').insertAdjacentHTML('afterend', `<div class="error">${message}</div>`);
+    }
+
+    function revokeCardBlobUrls(card) {
+      const img = card.querySelector('.img-wrap img');
+      if (img && img.src && img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
+      const a = card.querySelector('.info a.btn[href^="blob:"]');
+      if (a && a.href) URL.revokeObjectURL(a.href);
+    }
+
+    function setCardSuccess(card, blob, file) {
+      revokeCardBlobUrls(card);
+      const url = URL.createObjectURL(blob);
+      const name = card.dataset.name || 'video';
+      card.querySelector('.img-wrap').innerHTML = `<img src="${url}" alt="" loading="lazy" />`;
+      const info = card.querySelector('.info');
+      const existingSize = info.querySelector('.size');
+      if (existingSize) existingSize.textContent = formatSize(blob.size);
+      else {
+        const sizeEl = document.createElement('div');
+        sizeEl.className = 'size';
+        sizeEl.textContent = formatSize(blob.size);
+        info.insertBefore(sizeEl, info.querySelector('.name').nextSibling);
+      }
+      let wrap = info.querySelector('.btns');
+      if (!wrap) {
+        wrap = document.createElement('div');
+        wrap.className = 'btns';
+        info.appendChild(wrap);
+      }
+      wrap.innerHTML = '';
+      const a = document.createElement('a');
+      a.className = 'btn';
+      a.href = url;
+      a.download = name.replace(/\.[^.]+$/, '') + '_thumb.jpg';
+      a.textContent = '保存';
+      wrap.appendChild(a);
+      const refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.className = 'btn btn-refresh';
+      refreshBtn.title = '別のフレームで再生成';
+      refreshBtn.innerHTML = '&#8634;';
+      refreshBtn.addEventListener('click', () => refreshCardThumb(card));
+      wrap.appendChild(refreshBtn);
+      if (file) card._sourceFile = file;
+    }
+
+    async function refreshCardThumb(card) {
+      const file = card._sourceFile;
+      if (!file) return;
+      const wrap = card.querySelector('.img-wrap');
+      const refreshBtn = card.querySelector('.btn-refresh');
+      if (refreshBtn) refreshBtn.disabled = true;
+      wrap.innerHTML = '<span class="loading">処理中…</span>';
+      try {
+        const blob = await captureFrame(file);
+        setCardSuccess(card, blob, file);
+      } catch (err) {
+        wrap.innerHTML = `<span class="loading" style="color:#f87171">${err.message}</span>`;
+        const errEl = card.querySelector('.info .error');
+        if (errEl) errEl.textContent = err.message;
+        else card.querySelector('.info .name').insertAdjacentHTML('afterend', `<div class="error">${err.message}</div>`);
+      }
+      const btn = card.querySelector('.btn-refresh');
+      if (btn) btn.disabled = false;
+    }
+
+    async function processFiles(files) {
+      for (const file of files) {
+        const card = addLoadingCard(file.name);
+        try {
+          const blob = await captureFrame(file);
+          setCardSuccess(card, blob, file);
+        } catch (err) {
+          setCardError(card, err.message || 'エラー');
+        }
+      }
+    }
+  </script>
+</body>
+</html>
